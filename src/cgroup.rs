@@ -1,23 +1,24 @@
 use std::fs;
+use std::io;
 use std::path::Path;
 
-pub fn setup_cgroup(pid: u32, memory_max: Option<&str>, pids_max: Option<&str>) -> std::io::Result<()> {
-    let cg_dir = Path::new("/sys/fs/cgroup/mini-docker");
-    if !cg_dir.exists() {
-        fs::create_dir_all(cg_dir)?;
+const CGROUP_DIR: &str = "/sys/fs/cgroup/mini-docker";
+const ROOT_SUBTREE_CONTROL: &str = "/sys/fs/cgroup/cgroup.subtree_control";
+
+pub fn setup_cgroup(pid: u32, memory_max: Option<&str>, pids_max: Option<&str>) -> io::Result<()> {
+    let cg_dir = Path::new(CGROUP_DIR);
+    fs::create_dir_all(cg_dir)?;
+
+    let mut controllers = Vec::new();
+    if memory_max.is_some() {
+        controllers.push("memory");
+    }
+    if pids_max.is_some() {
+        controllers.push("pids");
     }
 
-    let root_subtree = Path::new("/sys/fs/cgroup/cgroup.subtree_control");
-    let current = fs::read_to_string(root_subtree).unwrap_or_default();
-    let mut to_enable = Vec::new();
-    if memory_max.is_some() && !current.contains("memory") {
-        to_enable.push("+memory");
-    }
-    if pids_max.is_some() && !current.contains("pids") {
-        to_enable.push("+pids");
-    }
-    if !to_enable.is_empty() {
-        fs::write(root_subtree, to_enable.join(" "))?;
+    if !controllers.is_empty() {
+        enable_controllers(&controllers)?;
     }
 
     if let Some(mem) = memory_max {
@@ -32,5 +33,23 @@ pub fn setup_cgroup(pid: u32, memory_max: Option<&str>, pids_max: Option<&str>) 
 }
 
 pub fn cleanup_cgroup() {
-    let _ = fs::remove_dir("/sys/fs/cgroup/mini-docker");
+    let _ = fs::remove_dir(CGROUP_DIR);
+}
+
+fn enable_controllers(needed: &[&str]) -> io::Result<()> {
+    let current = fs::read_to_string(ROOT_SUBTREE_CONTROL).unwrap_or_default();
+    let active: Vec<&str> = current.split_whitespace().collect();
+
+    let to_enable: Vec<String> = needed
+        .iter()
+        .copied()
+        .filter(|ctrl| !active.contains(ctrl))
+        .map(|ctrl| format!("+{}", ctrl))
+        .collect();
+
+    if !to_enable.is_empty() {
+        fs::write(ROOT_SUBTREE_CONTROL, to_enable.join(" "))?;
+    }
+
+    Ok(())
 }

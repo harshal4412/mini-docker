@@ -3,8 +3,11 @@ use std::io;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use nix::mount::{umount2, MntFlags};
 
 const SUBNET_CIDR: &str = "10.200.0.0/24";
+const NETNS_DIR: &str = "/var/run/netns";
+const NETNS_PATH: &str = "/var/run/netns/mini-ctr";
 
 pub fn setup_loopback() -> io::Result<()> {
     run_ip(&["link", "set", "lo", "up"])
@@ -13,8 +16,9 @@ pub fn setup_loopback() -> io::Result<()> {
 pub fn setup_host_veth(child_pid: u32) -> io::Result<()> {
     cleanup_host_veth();
 
-    fs::create_dir_all("/var/run/netns")?;
-    let ns_link = Path::new("/var/run/netns/mini-ctr");
+    fs::create_dir_all(NETNS_DIR)?;
+    let ns_link = Path::new(NETNS_PATH);
+    remove_netns_entry(ns_link);
     let ns_target = format!("/proc/{}/ns/net", child_pid);
     symlink(&ns_target, ns_link)?;
 
@@ -39,9 +43,10 @@ pub fn setup_host_veth(child_pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-pub fn setup_container_veth() -> io::Result<()> {
+pub fn setup_container_veth(ip_addr: &str) -> io::Result<()> {
+    let cidr = format!("{}/24", ip_addr);
     run_ip(&["link", "set", "veth-ctr", "name", "eth0"])?;
-    run_ip(&["addr", "add", "10.200.0.2/24", "dev", "eth0"])?;
+    run_ip(&["addr", "add", &cidr, "dev", "eth0"])?;
     run_ip(&["link", "set", "eth0", "up"])?;
     run_ip(&["route", "add", "default", "via", "10.200.0.1"])?;
 
@@ -52,7 +57,21 @@ pub fn cleanup_host_veth() {
     remove_nat_rule();
     remove_forward_rules();
     delete_if_exists("veth-host");
-    let _ = fs::remove_file("/var/run/netns/mini-ctr");
+    remove_netns_entry(Path::new(NETNS_PATH));
+}
+
+fn remove_netns_entry(path: &Path) {
+    let _ = umount2(path, MntFlags::MNT_DETACH);
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_dir() {
+                let _ = fs::remove_dir_all(path);
+            } else {
+                let _ = fs::remove_file(path);
+            }
+        }
+        Err(_) => {}
+    }
 }
 
 fn ensure_forward_rules() -> io::Result<()> {

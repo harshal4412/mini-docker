@@ -40,17 +40,25 @@ pub fn run_parent(cfg: &RunConfig) {
 
     let mut cmd = Command::new(exe);
     cmd.arg("child")
-        .args(cfg.command_args)
+        .args(&cfg.command_args)
         .env("MINI_DOCKER_READY_FD", ready_w_raw.to_string())
         .env("MINI_DOCKER_DONE_FD", done_r_raw.to_string())
+        .env("MINI_DOCKER_HOSTNAME", &cfg.hostname)
+        .env("MINI_DOCKER_IP", &cfg.ip)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
 
     unsafe {
         cmd.pre_exec(move || {
-            let _ = nix::fcntl::fcntl(ready_w_raw, nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()));
-            let _ = nix::fcntl::fcntl(done_r_raw, nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()));
+            let _ = nix::fcntl::fcntl(
+                ready_w_raw,
+                nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()),
+            );
+            let _ = nix::fcntl::fcntl(
+                done_r_raw,
+                nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()),
+            );
             Ok(())
         });
     }
@@ -66,7 +74,7 @@ pub fn run_parent(cfg: &RunConfig) {
 
     let child_pid = child.id();
     net::setup_host_veth(child_pid).expect("Failed to configure host veth");
-    cgroup::setup_cgroup(child_pid, cfg.memory_max, cfg.pids_max)
+    cgroup::setup_cgroup(child_pid, cfg.memory_max.as_deref(), cfg.pids_max.as_deref())
         .expect("Failed to configure cgroup v2");
 
     let _ = write(&veth_done_w, b"1");
@@ -88,16 +96,21 @@ pub fn run_child(command_args: &[String]) {
         .expect("Missing MINI_DOCKER_DONE_FD")
         .parse()
         .expect("Invalid MINI_DOCKER_DONE_FD");
+    let ctr_hostname =
+        env::var("MINI_DOCKER_HOSTNAME").unwrap_or_else(|_| "mini-container".to_string());
+    let ctr_ip = env::var("MINI_DOCKER_IP").unwrap_or_else(|_| "10.200.0.2".to_string());
 
     unsafe {
         env::remove_var("MINI_DOCKER_READY_FD");
         env::remove_var("MINI_DOCKER_DONE_FD");
+        env::remove_var("MINI_DOCKER_HOSTNAME");
+        env::remove_var("MINI_DOCKER_IP");
     }
 
     let ready_fd: OwnedFd = unsafe { OwnedFd::from_raw_fd(ready_raw) };
     let done_fd: OwnedFd = unsafe { OwnedFd::from_raw_fd(done_raw) };
 
-    sethostname("mini-container").expect("Failed to set hostname");
+    sethostname(&ctr_hostname).expect("Failed to set hostname");
 
     unshare(CloneFlags::CLONE_NEWNET).expect("Failed to unshare network namespace");
     net::setup_loopback().expect("Failed to bring up loopback");
@@ -109,7 +122,17 @@ pub fn run_child(command_args: &[String]) {
     let _ = read(done_fd.as_raw_fd(), &mut buf);
     drop(done_fd);
 
-    net::setup_container_veth().expect("Failed to configure container veth");
+    net::setup_container_veth(&ctr_ip).expect("Failed to configure container veth");
+
+    unshare(CloneFlags::CLONE_NEWNS).expect("Failed to unshare child mount namespace");
+    mount(
+        None::<&str>,
+        "/",
+        None::<&str>,
+        MsFlags::MS_REC | MsFlags::MS_PRIVATE,
+        None::<&str>,
+    )
+    .expect("Failed to make child / private");
 
     setup_pivot_root("./overlay/merged").expect("Failed to pivot_root");
 

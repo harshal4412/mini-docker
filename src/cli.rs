@@ -1,54 +1,81 @@
-pub struct RunConfig<'a> {
-    pub memory_max: Option<&'a str>,
-    pub pids_max: Option<&'a str>,
-    pub command_args: &'a [String],
+use std::env;
+
+#[derive(Debug, Clone)]
+pub struct RunConfig {
+    pub hostname: String,
+    pub ip: String,
+    pub memory_max: Option<String>,
+    pub pids_max: Option<String>,
+    pub command_args: Vec<String>,
 }
 
-pub fn print_usage(prog: &str) {
-    eprintln!(
-        "Usage: {} run [--memory <bytes>] [--pids <count>] <command> [args...]",
-        prog
-    );
+pub enum CliAction {
+    Run(RunConfig),
+    Child(Vec<String>),
 }
 
-pub fn parse_run_args<'a>(prog: &str, rest: &'a [String]) -> RunConfig<'a> {
-    let mut memory_max: Option<&'a str> = None;
-    let mut pids_max: Option<&'a str> = None;
-    let mut i = 0;
+pub fn parse_args() -> Result<CliAction, String> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        return Err("Usage: mini-docker run [--hostname NAME] [--ip IP] [--memory BYTES] [--pids N] <cmd> [args...]".to_string());
+    }
 
-    while i < rest.len() {
-        match rest[i].as_str() {
-            "--memory" => {
-                if i + 1 >= rest.len() {
-                    eprintln!("Missing value for --memory");
-                    print_usage(prog);
-                    std::process::exit(1);
-                }
-                memory_max = Some(rest[i + 1].as_str());
-                i += 2;
+    match args[0].as_str() {
+        "child" => {
+            if args.len() < 2 {
+                return Err("Missing command for child".to_string());
             }
-            "--pids" => {
-                if i + 1 >= rest.len() {
-                    eprintln!("Missing value for --pids");
-                    print_usage(prog);
-                    std::process::exit(1);
-                }
-                pids_max = Some(rest[i + 1].as_str());
-                i += 2;
-            }
-            _ => break,
+            Ok(CliAction::Child(args[1..].to_vec()))
         }
-    }
+        "run" => {
+            let mut hostname = "mini-container".to_string();
+            let mut ip = "10.200.0.2".to_string();
+            let mut memory_max = None;
+            let mut pids_max = None;
+            let mut i = 1;
 
-    if i >= rest.len() {
-        eprintln!("Missing command to run");
-        print_usage(prog);
-        std::process::exit(1);
-    }
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--hostname" => {
+                        i += 1;
+                        hostname = args.get(i).ok_or("--hostname requires a value")?.clone();
+                    }
+                    "--ip" => {
+                        i += 1;
+                        ip = args.get(i).ok_or("--ip requires a value")?.clone();
+                    }
+                    "--memory" => {
+                        i += 1;
+                        memory_max = Some(args.get(i).ok_or("--memory requires a value")?.clone());
+                    }
+                    "--pids" => {
+                        i += 1;
+                        pids_max = Some(args.get(i).ok_or("--pids requires a value")?.clone());
+                    }
+                    "--" => {
+                        i += 1;
+                        break;
+                    }
+                    arg if arg.starts_with('-') => {
+                        return Err(format!("Unknown flag: {}", arg));
+                    }
+                    _ => break,
+                }
+                i += 1;
+            }
 
-    RunConfig {
-        memory_max,
-        pids_max,
-        command_args: &rest[i..],
+            if i >= args.len() {
+                return Err("Missing command to run".to_string());
+            }
+
+            Ok(CliAction::Run(RunConfig {
+                hostname,
+                ip,
+                memory_max,
+                pids_max,
+                command_args: args[i..].to_vec(),
+            }))
+        }
+        other => Err(format!("Unknown subcommand: {}", other)),
     }
 }
