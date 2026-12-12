@@ -6,7 +6,8 @@ use crate::reaper;
 use nix::mount::{mount, umount2, MntFlags, MsFlags};
 use nix::sched::{unshare, CloneFlags};
 use nix::sys::stat::{makedev, mknod, Mode, SFlag};
-use nix::unistd::{chdir, pipe, pivot_root, read, sethostname, write};
+use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
+use nix::unistd::{chdir, fork, pipe, pivot_root, read, sethostname, write, ForkResult, Pid};
 use std::env;
 use std::fs;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -142,12 +143,51 @@ pub fn run_child(command_args: &[String]) {
 
     setup_dev_null();
 
-    let err = Command::new(&command_args[0])
-        .args(&command_args[1..])
-        .exec();
+    match unsafe { fork() }.expect("Failed to fork container init child") {
+        ForkResult::Child => {
+            let err = Command::new(&command_args[0])
+                .args(&command_args[1..])
+                .exec();
 
-    eprintln!("Failed to exec {}: {}", command_args[0], err);
-    std::process::exit(1);
+            eprintln!("Failed to exec {}: {}", command_args[0], err);
+            std::process::exit(1);
+        }
+        ForkResult::Parent { child: init_pid } => {
+            let mut exit_code = 1;
+            loop {
+                match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::empty())) {
+                    Ok(WaitStatus::Exited(pid, code)) => {
+                        if pid == init_pid {
+                            exit_code = code;
+                            reaper::reap_children();
+                            break;
+                        }
+                    }
+                    Ok(WaitStatus::Signaled(pid, sig, _)) => {
+                        if pid == init_pid {
+                            exit_code = 128 + (sig as i32);
+                            reaper::reap_children();
+                            break;
+                        }
+                    }
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
+            }
+            std::process::exit(exit_code);
+        }
+    }
+}
+
+fn setup_dev_null() {
+    let dev_null = Path::new("/dev/null");
+    let dev_t = makedev(1, 3);
+    let _ = mknod(
+        dev_null,
+        SFlag::S_IFCHR,
+        Mode::S_IRUSR | Mode::S_IWUSR | Mode::S_IRGRP | Mode::S_IWGRP | Mode::S_IROTH | Mode::S_IWOTH,
+        dev_t,
+    );
 }
 
 fn setup_pivot_root(new_root: &str) -> std::io::Result<()> {
@@ -175,15 +215,4 @@ fn setup_pivot_root(new_root: &str) -> std::io::Result<()> {
 
     let _ = fs::remove_dir("/old_root");
     Ok(())
-}
-
-fn setup_dev_null() {
-    let dev_null = Path::new("/dev/null");
-    let dev_t = makedev(1, 3);
-    let _ = mknod(
-        dev_null,
-        SFlag::S_IFCHR,
-        Mode::S_IRUSR | Mode::S_IWUSR | Mode::S_IRGRP | Mode::S_IWGRP | Mode::S_IROTH | Mode::S_IWOTH,
-        dev_t,
-    );
 }
