@@ -141,7 +141,7 @@ pub fn run_child(command_args: &[String]) {
     )
     .expect("Failed to mount /dev");
 
-    setup_dev_null();
+    setup_dev_nodes();
 
     match unsafe { fork() }.expect("Failed to fork container init child") {
         ForkResult::Child => {
@@ -179,15 +179,25 @@ pub fn run_child(command_args: &[String]) {
     }
 }
 
-fn setup_dev_null() {
-    let dev_null = Path::new("/dev/null");
-    let dev_t = makedev(1, 3);
-    let _ = mknod(
-        dev_null,
-        SFlag::S_IFCHR,
-        Mode::S_IRUSR | Mode::S_IWUSR | Mode::S_IRGRP | Mode::S_IWGRP | Mode::S_IROTH | Mode::S_IWOTH,
-        dev_t,
-    );
+fn setup_dev_nodes() {
+    let mode = Mode::S_IRUSR
+        | Mode::S_IWUSR
+        | Mode::S_IRGRP
+        | Mode::S_IWGRP
+        | Mode::S_IROTH
+        | Mode::S_IWOTH;
+    let nodes: [(&str, u64, u64); 6] = [
+        ("/dev/null", 1, 3),
+        ("/dev/zero", 1, 5),
+        ("/dev/full", 1, 7),
+        ("/dev/random", 1, 8),
+        ("/dev/urandom", 1, 9),
+        ("/dev/tty", 5, 0),
+    ];
+
+    for (path, major, minor) in nodes {
+        let _ = mknod(Path::new(path), SFlag::S_IFCHR, mode, makedev(major, minor));
+    }
 }
 
 fn setup_pivot_root(new_root: &str) -> std::io::Result<()> {
