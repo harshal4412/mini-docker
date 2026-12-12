@@ -2,8 +2,10 @@ use crate::cgroup;
 use crate::cli::RunConfig;
 use crate::net;
 use crate::overlay;
+use crate::reaper;
 use nix::mount::{mount, umount2, MntFlags, MsFlags};
 use nix::sched::{unshare, CloneFlags};
+use nix::sys::stat::{makedev, mknod, Mode, SFlag};
 use nix::unistd::{chdir, pipe, pivot_root, read, sethostname, write};
 use std::env;
 use std::fs;
@@ -70,6 +72,7 @@ pub fn run_parent(cfg: &RunConfig) {
     drop(veth_done_w);
 
     let status = child.wait().expect("Failed to wait on child");
+    reaper::reap_children();
     cgroup::cleanup_cgroup();
     net::cleanup_host_veth();
     std::process::exit(status.code().unwrap_or(1));
@@ -127,6 +130,18 @@ pub fn run_child(command_args: &[String]) {
     )
     .expect("Failed to mount /sys");
 
+    fs::create_dir_all("/dev").expect("Failed to create /dev");
+    mount(
+        Some("tmpfs"),
+        "/dev",
+        Some("tmpfs"),
+        MsFlags::empty(),
+        Some("mode=0755"),
+    )
+    .expect("Failed to mount /dev");
+
+    setup_dev_null();
+
     let err = Command::new(&command_args[0])
         .args(&command_args[1..])
         .exec();
@@ -160,4 +175,15 @@ fn setup_pivot_root(new_root: &str) -> std::io::Result<()> {
 
     let _ = fs::remove_dir("/old_root");
     Ok(())
+}
+
+fn setup_dev_null() {
+    let dev_null = Path::new("/dev/null");
+    let dev_t = makedev(1, 3);
+    let _ = mknod(
+        dev_null,
+        SFlag::S_IFCHR,
+        Mode::S_IRUSR | Mode::S_IWUSR | Mode::S_IRGRP | Mode::S_IWGRP | Mode::S_IROTH | Mode::S_IWOTH,
+        dev_t,
+    );
 }

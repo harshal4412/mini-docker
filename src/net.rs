@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub fn setup_loopback() -> io::Result<()> {
     run_ip(&["link", "set", "lo", "up"])
@@ -43,8 +43,22 @@ pub fn setup_container_veth() -> io::Result<()> {
 }
 
 pub fn cleanup_host_veth() {
-    let _ = run_ip(&["link", "del", "veth-host"]);
+    delete_if_exists("veth-host");
     let _ = fs::remove_file("/var/run/netns/mini-ctr");
+}
+
+fn delete_if_exists(ifname: &str) {
+    let exists = Command::new("ip")
+        .args(["link", "show", ifname])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    if exists {
+        let _ = run_ip(&["link", "del", ifname]);
+    }
 }
 
 fn run_ip(args: &[&str]) -> io::Result<()> {

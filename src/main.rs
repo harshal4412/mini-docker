@@ -2,6 +2,7 @@ mod cgroup;
 mod cli;
 mod net;
 mod overlay;
+mod reaper;
 mod runtime;
 
 use std::env;
