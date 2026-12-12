@@ -35,7 +35,10 @@ fn main() {
 }
 
 fn print_usage(prog: &str) {
-    eprintln!("Usage: {} run [--memory <bytes>] [--pids <count>] <command> [args...]", prog);
+    eprintln!(
+        "Usage: {} run [--memory <bytes>] [--pids <count>] <command> [args...]",
+        prog
+    );
 }
 
 fn parse_run_args<'a>(prog: &str, rest: &'a [String]) -> RunConfig<'a> {
@@ -80,9 +83,29 @@ fn parse_run_args<'a>(prog: &str, rest: &'a [String]) -> RunConfig<'a> {
     }
 }
 
+fn setup_overlay() -> std::io::Result<()> {
+    fs::create_dir_all("./overlay/upper")?;
+    fs::create_dir_all("./overlay/work")?;
+    fs::create_dir_all("./overlay/merged")?;
+
+    let opts = "lowerdir=./rootfs,upperdir=./overlay/upper,workdir=./overlay/work";
+    mount(
+        Some("overlay"),
+        "./overlay/merged",
+        Some("overlay"),
+        MsFlags::empty(),
+        Some(opts),
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    Ok(())
+}
+
 fn run_parent(cfg: &RunConfig) {
     unshare(CloneFlags::CLONE_NEWPID | CloneFlags::CLONE_NEWUTS | CloneFlags::CLONE_NEWNS)
         .expect("Failed to unshare namespaces");
+
+    setup_overlay().expect("Failed to mount overlayfs");
 
     let exe = env::current_exe().expect("Failed to get current executable path");
 
@@ -136,7 +159,7 @@ fn setup_cgroup(pid: u32, memory_max: Option<&str>, pids_max: Option<&str>) -> s
 fn run_child(command_args: &[String]) {
     sethostname("mini-container").expect("Failed to set hostname");
 
-    let rootfs = Path::new("./rootfs");
+    let rootfs = Path::new("./overlay/merged");
     chroot(rootfs).expect("Failed to chroot");
     env::set_current_dir("/").expect("Failed to change directory to /");
 
