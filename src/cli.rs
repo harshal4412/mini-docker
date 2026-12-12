@@ -6,6 +6,8 @@ pub struct RunConfig {
     pub ip: String,
     pub memory_max: Option<String>,
     pub pids_max: Option<String>,
+    pub envs: Vec<(String, String)>,
+    pub workdir: Option<String>,
     pub command_args: Vec<String>,
 }
 
@@ -17,7 +19,7 @@ pub enum CliAction {
 pub fn parse_args() -> Result<CliAction, String> {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
-        return Err("Usage: mini-docker run [--hostname NAME] [--ip IP] [--memory BYTES] [--pids N] <cmd> [args...]".to_string());
+        return Err("Usage: mini-docker run [--hostname NAME] [--ip IP] [--memory BYTES] [--pids N] [--env K=V] [--workdir DIR] <cmd> [args...]".to_string());
     }
 
     match args[0].as_str() {
@@ -32,6 +34,8 @@ pub fn parse_args() -> Result<CliAction, String> {
             let mut ip = "10.200.0.2".to_string();
             let mut memory_max = None;
             let mut pids_max = None;
+            let mut envs = Vec::new();
+            let mut workdir = None;
             let mut i = 1;
 
             while i < args.len() {
@@ -51,6 +55,18 @@ pub fn parse_args() -> Result<CliAction, String> {
                     "--pids" => {
                         i += 1;
                         pids_max = Some(args.get(i).ok_or("--pids requires a value")?.clone());
+                    }
+                    "--env" => {
+                        i += 1;
+                        let kv = args.get(i).ok_or("--env requires KEY=VALUE")?;
+                        let (k, v) = kv
+                            .split_once('=')
+                            .ok_or_else(|| format!("Invalid --env value (expected KEY=VALUE): {}", kv))?;
+                        envs.push((k.to_string(), v.to_string()));
+                    }
+                    "--workdir" => {
+                        i += 1;
+                        workdir = Some(args.get(i).ok_or("--workdir requires a value")?.clone());
                     }
                     "--" => {
                         i += 1;
@@ -73,6 +89,8 @@ pub fn parse_args() -> Result<CliAction, String> {
                 ip,
                 memory_max,
                 pids_max,
+                envs,
+                workdir,
                 command_args: args[i..].to_vec(),
             }))
         }

@@ -38,6 +38,13 @@ pub fn run_parent(cfg: &RunConfig) {
     let ready_w_raw: RawFd = ns_ready_w.as_raw_fd();
     let done_r_raw: RawFd = veth_done_r.as_raw_fd();
 
+    let encoded_envs = cfg
+        .envs
+        .iter()
+        .map(|(k, v)| format!("{}={}", k, v))
+        .collect::<Vec<_>>()
+        .join("\n");
+
     let mut cmd = Command::new(exe);
     cmd.arg("child")
         .args(&cfg.command_args)
@@ -45,9 +52,14 @@ pub fn run_parent(cfg: &RunConfig) {
         .env("MINI_DOCKER_DONE_FD", done_r_raw.to_string())
         .env("MINI_DOCKER_HOSTNAME", &cfg.hostname)
         .env("MINI_DOCKER_IP", &cfg.ip)
+        .env("MINI_DOCKER_ENVS", encoded_envs)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
+
+    if let Some(wd) = &cfg.workdir {
+        cmd.env("MINI_DOCKER_WORKDIR", wd);
+    }
 
     unsafe {
         cmd.pre_exec(move || {
@@ -99,13 +111,23 @@ pub fn run_child(command_args: &[String]) {
     let ctr_hostname =
         env::var("MINI_DOCKER_HOSTNAME").unwrap_or_else(|_| "mini-container".to_string());
     let ctr_ip = env::var("MINI_DOCKER_IP").unwrap_or_else(|_| "10.200.0.2".to_string());
+    let raw_envs = env::var("MINI_DOCKER_ENVS").unwrap_or_default();
+    let ctr_workdir = env::var("MINI_DOCKER_WORKDIR").ok();
 
     unsafe {
         env::remove_var("MINI_DOCKER_READY_FD");
         env::remove_var("MINI_DOCKER_DONE_FD");
         env::remove_var("MINI_DOCKER_HOSTNAME");
         env::remove_var("MINI_DOCKER_IP");
+        env::remove_var("MINI_DOCKER_ENVS");
+        env::remove_var("MINI_DOCKER_WORKDIR");
     }
+
+    let ctr_envs: Vec<(String, String)> = raw_envs
+        .lines()
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| line.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+        .collect();
 
     let ready_fd: OwnedFd = unsafe { OwnedFd::from_raw_fd(ready_raw) };
     let done_fd: OwnedFd = unsafe { OwnedFd::from_raw_fd(done_raw) };
@@ -178,11 +200,19 @@ pub fn run_child(command_args: &[String]) {
     let _ = fs::create_dir_all("/etc");
     let _ = fs::write("/etc/resolv.conf", "nameserver 1.1.1.1\nnameserver 8.8.8.8\n");
 
+    if let Some(wd) = ctr_workdir {
+        fs::create_dir_all(&wd).expect("Failed to create workdir");
+        chdir(wd.as_str()).expect("Failed to chdir to workdir");
+    }
+
     match unsafe { fork() }.expect("Failed to fork container init child") {
         ForkResult::Child => {
-            let err = Command::new(&command_args[0])
-                .args(&command_args[1..])
-                .exec();
+            let mut exec_cmd = Command::new(&command_args[0]);
+            exec_cmd.args(&command_args[1..]);
+            for (k, v) in &ctr_envs {
+                exec_cmd.env(k, v);
+            }
+            let err = exec_cmd.exec();
 
             eprintln!("Failed to exec {}: {}", command_args[0], err);
             std::process::exit(1);
