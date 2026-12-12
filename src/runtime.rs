@@ -2,11 +2,11 @@ use crate::cgroup;
 use crate::cli::RunConfig;
 use crate::net;
 use crate::overlay;
-use nix::fcntl::{fcntl, FcntlArg, FdFlag};
-use nix::mount::{mount, MsFlags};
+use nix::mount::{mount, umount2, MntFlags, MsFlags};
 use nix::sched::{unshare, CloneFlags};
-use nix::unistd::{chroot, pipe, read, sethostname, write};
+use nix::unistd::{chdir, pipe, pivot_root, read, sethostname, write};
 use std::env;
+use std::fs;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -17,6 +17,15 @@ pub fn run_parent(cfg: &RunConfig) {
 
     unshare(CloneFlags::CLONE_NEWPID | CloneFlags::CLONE_NEWUTS | CloneFlags::CLONE_NEWNS)
         .expect("Failed to unshare namespaces");
+
+    mount(
+        None::<&str>,
+        "/",
+        None::<&str>,
+        MsFlags::MS_REC | MsFlags::MS_PRIVATE,
+        None::<&str>,
+    )
+    .expect("Failed to make / private");
 
     overlay::setup_overlay().expect("Failed to mount overlayfs");
 
@@ -37,8 +46,8 @@ pub fn run_parent(cfg: &RunConfig) {
 
     unsafe {
         cmd.pre_exec(move || {
-            let _ = fcntl(ready_w_raw, FcntlArg::F_SETFD(FdFlag::empty()));
-            let _ = fcntl(done_r_raw, FcntlArg::F_SETFD(FdFlag::empty()));
+            let _ = nix::fcntl::fcntl(ready_w_raw, nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()));
+            let _ = nix::fcntl::fcntl(done_r_raw, nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()));
             Ok(())
         });
     }
@@ -98,9 +107,7 @@ pub fn run_child(command_args: &[String]) {
 
     net::setup_container_veth().expect("Failed to configure container veth");
 
-    let rootfs = Path::new("./overlay/merged");
-    chroot(rootfs).expect("Failed to chroot");
-    env::set_current_dir("/").expect("Failed to change directory to /");
+    setup_pivot_root("./overlay/merged").expect("Failed to pivot_root");
 
     mount(
         Some("proc"),
@@ -111,10 +118,46 @@ pub fn run_child(command_args: &[String]) {
     )
     .expect("Failed to mount /proc");
 
+    mount(
+        Some("sysfs"),
+        "/sys",
+        Some("sysfs"),
+        MsFlags::empty(),
+        None::<&str>,
+    )
+    .expect("Failed to mount /sys");
+
     let err = Command::new(&command_args[0])
         .args(&command_args[1..])
         .exec();
 
     eprintln!("Failed to exec {}: {}", command_args[0], err);
     std::process::exit(1);
+}
+
+fn setup_pivot_root(new_root: &str) -> std::io::Result<()> {
+    let root_path = Path::new(new_root);
+
+    mount(
+        Some(root_path),
+        root_path,
+        None::<&str>,
+        MsFlags::MS_BIND | MsFlags::MS_REC,
+        None::<&str>,
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    let put_old = root_path.join("old_root");
+    fs::create_dir_all(&put_old)?;
+
+    pivot_root(root_path, &put_old)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    chdir("/").map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    umount2("/old_root", MntFlags::MNT_DETACH)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    let _ = fs::remove_dir("/old_root");
+    Ok(())
 }
