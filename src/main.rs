@@ -1,5 +1,6 @@
 mod cgroup;
 mod cli;
+mod net;
 mod overlay;
 mod runtime;
 
