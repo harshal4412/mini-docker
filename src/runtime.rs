@@ -131,6 +131,15 @@ pub fn run_child(command_args: &[String]) {
     )
     .expect("Failed to mount /sys");
 
+    fs::create_dir_all("/sys/fs/cgroup").expect("Failed to create /sys/fs/cgroup");
+    let _ = mount(
+        Some("cgroup2"),
+        "/sys/fs/cgroup",
+        Some("cgroup2"),
+        MsFlags::empty(),
+        None::<&str>,
+    );
+
     fs::create_dir_all("/dev").expect("Failed to create /dev");
     mount(
         Some("tmpfs"),
@@ -142,6 +151,9 @@ pub fn run_child(command_args: &[String]) {
     .expect("Failed to mount /dev");
 
     setup_dev_nodes();
+
+    let _ = fs::create_dir_all("/etc");
+    let _ = fs::write("/etc/resolv.conf", "nameserver 1.1.1.1\nnameserver 8.8.8.8\n");
 
     match unsafe { fork() }.expect("Failed to fork container init child") {
         ForkResult::Child => {
